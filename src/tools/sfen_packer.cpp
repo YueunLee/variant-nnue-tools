@@ -135,32 +135,20 @@ namespace Stockfish::Tools {
     // - game ply            16 bits
     // - TOTAL               469 bits < 512 bits
 
-    struct HuffmanedPiece
+    // Empty square: marker 0. Piece: marker 1, zero-based pieceIndex, then color.
+    // For <=16 encoded types this is byte-for-byte the old 5-bit code.
+    int encoded_piece_type_count(const Position& pos)
     {
-        int code; // how it will be coded
-        int bits; // How many bits do you have
-    };
+        return popcount(pos.variant()->pieceTypes) - (pos.nnue_king() != NO_PIECE_TYPE ? 1 : 0);
+    }
 
-    constexpr HuffmanedPiece huffman_table[] =
+    int piece_type_code_bits(const Position& pos)
     {
-        {0b00000,1}, // NO_PIECE
-        {0b00001,5}, // PAWN
-        {0b00011,5}, // KNIGHT
-        {0b00101,5}, // BISHOP
-        {0b00111,5}, // ROOK
-        {0b01001,5}, // QUEEN
-        {0b01011,5}, //
-        {0b01101,5}, //
-        {0b01111,5}, //
-        {0b10001,5}, //
-        {0b10011,5}, //
-        {0b10101,5}, //
-        {0b10111,5}, //
-        {0b11001,5}, //
-        {0b11011,5}, //
-        {0b11101,5}, //
-        {0b11111,5}, //
-    };
+        int bits = 5;
+        const int count = encoded_piece_type_count(pos);
+        while (count > (1 << (bits - 1))) ++bits;
+        return bits;
+    }
 
     inline Square to_variant_square(Square s, const Position& pos) {
         return Square(s - rank_of(s) * (FILE_MAX - pos.max_file()));
@@ -237,49 +225,28 @@ namespace Stockfish::Tools {
     // Output the board pieces to stream.
     void SfenPacker::write_board_piece_to_stream(const Position& pos, Piece pc)
     {
-        // piece type
-        PieceType pr = PieceType(pc == NO_PIECE ? NO_PIECE_TYPE : pos.variant()->pieceIndex[type_of(pc)] + 1);
-        auto c = huffman_table[pr];
-        stream.write_n_bit(c.code, c.bits);
-
-        if (pc == NO_PIECE)
-            return;
-
-        // first and second flag
+        if (pc == NO_PIECE) { stream.write_one_bit(0); return; }
+        const int index = pos.variant()->pieceIndex[type_of(pc)];
+        assert(index >= 0 && index < encoded_piece_type_count(pos));
+        stream.write_one_bit(1);
+        stream.write_n_bit(index, piece_type_code_bits(pos) - 1);
         stream.write_one_bit(color_of(pc));
     }
 
     // Read one board piece from stream
     Piece SfenPacker::read_board_piece_from_stream(const Position& pos)
     {
-        PieceType pr = NO_PIECE_TYPE;
-        int code = 0, bits = 0;
-        while (true)
+        if (!stream.read_one_bit()) return NO_PIECE;
+        const int index = stream.read_n_bit(piece_type_code_bits(pos) - 1);
+        if (index < 0 || index >= encoded_piece_type_count(pos))
+        { assert(false && "invalid packed SFEN piece index"); return NO_PIECE; }
+        const Color c = Color(stream.read_one_bit());
+        for (PieceSet ps = pos.piece_types(); ps;)
         {
-            code |= stream.read_one_bit() << bits;
-            ++bits;
-
-            assert(bits <= 6);
-
-            for (pr = NO_PIECE_TYPE; pr <= 16; ++pr)
-                if (huffman_table[pr].code == code
-                    && huffman_table[pr].bits == bits)
-                    goto Found;
+            const PieceType pt = pop_lsb(ps);
+            if (pos.variant()->pieceIndex[pt] == index) return make_piece(c, pt);
         }
-    Found:;
-        if (pr == NO_PIECE_TYPE)
-            return NO_PIECE;
-
-        // first and second flag
-        Color c = (Color)stream.read_one_bit();
-
-        for(PieceSet ps = pos.piece_types(); ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            if (pos.variant()->pieceIndex[pt] + 1 == pr)
-                return make_piece(c, pt);
-        }
-        assert(false);
+        assert(false && "packed SFEN type absent from variant");
         return NO_PIECE;
     }
 
@@ -337,7 +304,7 @@ namespace Stockfish::Tools {
 
                 pos.put_piece(Piece(pc), sq);
 
-                if (stream.get_cursor()> 512)
+                if (stream.get_cursor() > DATA_SIZE)
                     return 1;
             }
         }

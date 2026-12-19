@@ -391,8 +391,13 @@ void search_mcts_cmd(Position& pos, istringstream& is)
     const Variant* v = variants.find(variant)->second;
     std::cerr << "Writing config for variant " + variant << std::endl;
 
-    const int dataSize = (v->maxFile + 1) * (v->maxRank + 1) + v->nnueMaxPieces * 5
-                        + popcount(v->pieceTypes) * 2 * 5 + 50 > 512 ? 1024 : 512;
+    const int encodedPieceTypes = popcount(v->pieceTypes) - (v->nnueKing != NO_PIECE_TYPE ? 1 : 0);
+    int pieceTypeCodeBits = 5;
+    while (encodedPieceTypes > (1 << (pieceTypeCodeBits - 1))) ++pieceTypeCodeBits;
+    const int pocketCountBits = DATA_SIZE > 512 ? 7 : 5;
+    const int dataSize = (v->maxFile + 1) * (v->maxRank + 1)
+                       + v->nnueMaxPieces * pieceTypeCodeBits
+                       + popcount(v->pieceTypes) * 2 * pocketCountBits + 50;
 
     if (dataSize > DATA_SIZE)
         std::cerr << std::endl << "Warning: Recommended training data size " << dataSize
